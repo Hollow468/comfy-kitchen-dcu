@@ -377,7 +377,32 @@ void launch_typed(const DecodeArgs& a) {
             a.q_step_stride, a.q_head_stride, a.k_batch_stride, a.k_row_stride, a.k_head_stride,
             a.o_batch_stride, a.o_group_stride, a.o_step_stride, a.o_head_stride);
     }
-}    }
+}
+
+template <int HeadDim, bool Causal>
+void launch_groups(const DecodeArgs& a) {
+    if constexpr (HeadDim == 64) {
+        // Short caches need more independent blocks to occupy the GPU.
+        if (a.kv_capacity <= 128) {
+            launch_typed<HeadDim, 1, Causal>(a);
+            return;
+        }
+    }
+    switch (groups_per_pass(a.query_length)) {
+        case 8:
+            // Cap the 256-dimensional tile at four groups to stay within the LDS budget.
+            launch_typed<HeadDim, HeadDim == 256 ? 4 : 8, Causal>(a);
+            break;
+        case 4:
+            launch_typed<HeadDim, 4, Causal>(a);
+            break;
+        case 2:
+            launch_typed<HeadDim, 2, Causal>(a);
+            break;
+        default:
+            launch_typed<HeadDim, 1, Causal>(a);
+            break;
+    }
 }
 
 }  // namespace

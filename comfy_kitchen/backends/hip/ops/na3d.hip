@@ -38,9 +38,6 @@ constexpr int kNaKeys = 16;
 #if defined(COMFY_MMA_GFX9)
 constexpr int kNaThreads = 64;
 #else
-#if defined(COMFY_MMA_GFX9)
-constexpr int kNaThreads = 64;
-#else
 constexpr int kNaThreads = 32;
 #endif
 constexpr int kNaMaxWindows = 8;
@@ -449,3 +446,5 @@ extern "C" void launch_window_attention_kernel(
     p.scale = scale;
     launch(q, k, v, out, p, batch, tq, head_dim, dtype_code, stream);
 }
+
+}  // namespace comfy::hip_backend
