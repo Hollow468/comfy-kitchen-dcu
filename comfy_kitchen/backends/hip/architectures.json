@@ -11,6 +11,7 @@
   "mmac_gfx9": [
     "gfx906",
     "gfx928",
+    "gfx936",
     "gfx938"
   ],
   "wmma_gfx11": [
