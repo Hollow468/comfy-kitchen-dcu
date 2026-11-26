@@ -921,7 +921,9 @@ __global__ __launch_bounds__(512) void convrot_quant_512x2_bf16_kernel(
     if constexpr (RMSNORM) {
         #pragma clang fp reassociate(off)
         #pragma clang fp contract(on)
+#if defined(__clang_major__) && __clang_major__ >= 18
         #pragma clang fp reciprocal(off)
+#endif
         // Match PyTorch's vectorized K=3840 RMSNorm statistics exactly.
         // Only the first eight waves participate, reproducing its 32x8
         // workgroup and four-BF16 vector ownership.  The same loads also

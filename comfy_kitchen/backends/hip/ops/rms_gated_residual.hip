@@ -62,7 +62,9 @@ __global__ __launch_bounds__(256) void rms_gated_residual_bf16_kernel(
     {
     #pragma clang fp reassociate(off)
     #pragma clang fp contract(on)
+#if defined(__clang_major__) && __clang_major__ >= 18
     #pragma clang fp reciprocal(off)
+#endif
     float sum_sq = 0.0f;
     for (int vector = thread; vector < kVectors; vector += 256) {
         const RmsResidualBf16x4 values = input_vectors[vector];
