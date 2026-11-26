@@ -997,7 +997,12 @@ __global__ __launch_bounds__(kThreads9) void int8_attn_kernel(
     int qo_len, int kv_len, int qo_len_padded, int k_groups_per_head, int num_kv_groups,
     int64_t q_stride_b, int64_t q_stride_h, int64_t k_stride_b, int64_t k_stride_h,
     int64_t v_stride_b, int64_t v_stride_h, int64_t v_stride_d, int64_t o_stride_b,
-    int64_t o_stride_h, int64_t o_stride_n, float sm_scale) {
+    int64_t o_stride_h, int64_t o_stride_n, float sm_scale,
+    const int64_t* length = nullptr, float* lse = nullptr, int pages = 0) {
+
+    if constexpr (Paged) {
+        return;
+    }
 
     constexpr int kDimTiles = HD / 32;           // 32 channels per score MMA
     constexpr int kOutTiles = HD / 16;           // 16 channels per output MMA
