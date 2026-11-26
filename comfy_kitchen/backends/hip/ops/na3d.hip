@@ -446,5 +446,3 @@ extern "C" void launch_window_attention_kernel(
     p.scale = scale;
     launch(q, k, v, out, p, batch, tq, head_dim, dtype_code, stream);
 }
-
-}  // namespace comfy::hip_backend
