@@ -38,6 +38,26 @@ enum class MaskMode {
 
 namespace {
 
+// The RDNA body below is wave32 and WMMA-shaped. The Hygon DCU is wave64 with
+// Hygon's v_mmac_* matrix core and a different accumulator layout, so it gets its
+// own body rather than a policy swap. Both define launch_one with the same
+// signature; everything after the anonymous namespace is shared.
+
+__forceinline__ __device__ int imin(int a, int b) { return a < b ? a : b; }
+
+constexpr int div_ceil_host(int a, int b) { return (a + b - 1) / b; }
+
+// Round to nearest even and saturate, matching cvt.rni.sat.u8.f32 in the CUDA
+// backend's pack_u8x4.
+__forceinline__ __device__ uint32_t prob_to_u8(float p) {
+    return static_cast<uint32_t>(fminf(255.0f, fmaxf(0.0f, rintf(p))));
+}
+
+#if !defined(COMFY_MMA_GFX9)
+
+
+namespace {
+
 constexpr int kCtaQ = 128;
 constexpr int kDecodeSplits = 8;
 constexpr int kMaxDirectKeyLength = 2048;
@@ -287,6 +307,263 @@ __forceinline__ __device__ float bool_mask_bias(uint32_t keep_bits, int bit) {
 template <int HD, int CTA_K, MaskMode kMask, typename OutT, bool Paged = false>
 __global__ __launch_bounds__((Shape<HD, kMask, Paged>::kThreads)) void int8_attn_kernel(
     const int8_t* __restrict__ q, const int8_t* __restrict__ k, const int8_t* __restrict__ v,
+    OutT* __restrict__ o, const float* __restrict__ q_scale, const float* __restrict__ k_scale,
+    const float* __restrict__ v_scale, const void* __restrict__ mask, int64_t mask_stride_b,
+    int64_t mask_stride_h, int64_t mask_stride_q, int64_t mask_stride_k, int mask_dtype_code,
+    int qo_len, int kv_len, int qo_len_padded, int k_groups_per_head, int num_kv_groups,
+    int64_t q_stride_b, int64_t q_stride_h, int64_t k_stride_b, int64_t k_stride_h,
+    int64_t v_stride_b, int64_t v_stride_h, int64_t v_stride_d, int64_t o_stride_b,
+    int64_t o_stride_h, int64_t o_stride_n, float sm_scale,
+    const int64_t* length = nullptr, float* lse = nullptr, int pages = 0) {
+
+    if constexpr (Paged) {
+        const int page_size = kv_len;
+        const int split_size = page_size / kDecodeSplits;
+        const int page = blockIdx.x / kDecodeSplits;
+        const int start = (blockIdx.x % kDecodeSplits) * split_size;
+        kv_len = min(split_size, max(0, static_cast<int>(length[0]) - static_cast<int>(blockIdx.x) * split_size));
+
+__forceinline__ __device__ int imin(int a, int b) { return a < b ? a : b; }
+
+constexpr int div_ceil_host(int a, int b) { return (a + b - 1) / b; }
+
+// Like CUDA's ex2.approx.ftz: probabilities this small already round to zero in
+// U8. exp2f also emits a subnormal correction around every hardware exponential.
+__forceinline__ __device__ float softmax_exp2(float value) {
+    return __builtin_amdgcn_exp2f(value);
+}
+
+// Reserve a factor of 256 in the FP32 normalization scale. This reduces how
+// often a new maximum rescales the entire running output; each tile still
+// quantizes its own probabilities over the full U8 range.
+constexpr float kSoftmaxHeadroom = 8.0f;
+
+// 16 queries per wave at every head_dim. The CUDA launcher widens D64 to 32 to
+// halve its shared-memory traffic; here the output accumulator is transposed, so
+// a wider query tile grows the live FP32 set instead and spills on both families.
+template <int HD, MaskMode kMask = MaskMode::kNone, bool Paged = false>
+struct Shape {
+    static constexpr bool kWideDense = kMask == MaskMode::kPreparedDense ||
+        kMask == MaskMode::kPreparedDenseBool || kMask == MaskMode::kPreparedDenseBF16 ||
+        kMask == MaskMode::kPreparedDenseF16;
+    static constexpr int kBlockQ = Paged ? 64 : (kWideDense && HD <= 128 ? 256 : kCtaQ);
+    static constexpr int kWarpQ = 16;
+    static constexpr int kWaves = kBlockQ / kWarpQ;
+    static constexpr int kThreads = kWaves * 32;
+    static constexpr int kQueryTiles = kWarpQ / 16;
+    static constexpr int kDimTiles = HD / 16;
+};
+
+// Round to nearest even and saturate, matching cvt.rni.sat.u8.f32 in the CUDA
+// backend's pack_u8x4.
+__forceinline__ __device__ uint32_t prob_to_u8(float p) {
+    return static_cast<uint32_t>(fminf(255.0f, fmaxf(0.0f, rintf(p))));
+}
+
+// Reads one mask element as raw bits. -ffast-math folds isfinite() away, so the
+// non-finite test that decides whether an additive bias means "drop this key"
+// has to be an exponent bit test on the value as loaded, never a float compare.
+// See the fast-math note in hip/mma.h's sibling kernels.
+__forceinline__ __device__ bool mask_keep(const void* mask, int64_t offset, int dtype_code,
+                                          float& bias) {
+    bias = 0.0f;
+    if (dtype_code == 3) {
+        return static_cast<const uint8_t*>(mask)[offset] != 0;
+    }
+    if (dtype_code == 0) {
+        const uint32_t bits = static_cast<const uint32_t*>(mask)[offset];
+        if ((bits & 0x7F800000u) == 0x7F800000u) return false;
+        bias = __uint_as_float(bits);
+        return true;
+    }
+    const uint16_t bits = static_cast<const uint16_t*>(mask)[offset];
+    if (dtype_code == 1) {
+        if ((bits & 0x7C00u) == 0x7C00u) return false;
+        bias = __half2float(*reinterpret_cast<const __half*>(&bits));
+        return true;
+    }
+    if ((bits & 0x7F80u) == 0x7F80u) return false;
+    bias = static_cast<float>(*reinterpret_cast<const __bf16*>(&bits));
+    return true;
+}
+
+// Preprocess once per key row. Biases are in the base-two softmax domain;
+// nonfinite inputs and padding become -inf. The descriptor is -inf for an
+// empty tile and zero otherwise, so attention can skip empty tiles uniformly.
+__global__ void prepare_key_mask_kernel(
+    const void* mask, float* packed, int kv_len, int64_t stride_b, int64_t stride_h,
+    int64_t stride_k, int dtype_code, int packed_width) {
+    constexpr int tile_k = 64;
+    __shared__ int wave_valid[2];
+    const int lane = threadIdx.x;
+    const int key = blockIdx.x * tile_k + lane;
+    const int tiles = gridDim.x;
+    const int64_t row = static_cast<int64_t>(blockIdx.z) * stride_b +
+                        static_cast<int64_t>(blockIdx.y) * stride_h;
+    float bias = 0.0f;
+    const bool keep = key < kv_len && mask_keep(mask, row + key * stride_k, dtype_code, bias);
+    bias = keep ? bias * kLog2e : __uint_as_float(0xff800000u);
+    float* out = packed + (static_cast<int64_t>(blockIdx.z) * gridDim.y + blockIdx.y) * packed_width;
+    out[key] = bias;
+    const int any_valid = __any(keep);
+    if ((lane & 31) == 0) wave_valid[lane / 32] = any_valid;
+    __syncthreads();
+    if (lane == 0) {
+        out[tiles * tile_k + blockIdx.x] =
+            (wave_valid[0] | wave_valid[1]) ? 0.0f : __uint_as_float(0xff800000u);
+    }
+}
+
+__global__ void prepare_dense_mask_kernel(
+    const void* mask, float* packed, int heads, int qo_len, int kv_len,
+    int64_t stride_b, int64_t stride_h, int64_t stride_q, int64_t stride_k, int dtype_code) {
+    const int head = blockIdx.z % heads;
+    const int batch = blockIdx.z / heads;
+    const int64_t out_tile =
+        ((static_cast<int64_t>(blockIdx.z) * gridDim.y + blockIdx.y) * gridDim.x + blockIdx.x) * 1024;
+    const int first = threadIdx.x * 4;
+    const int first_query = blockIdx.y * 16 + (first / 8) % 16;
+    const int first_key = blockIdx.x * 64 + (first / 256) * 16 + ((first / 128) % 2) * 8 + first % 8;
+    if (dtype_code == 0 && stride_k == 1 && first_query < qo_len && first_key + 4 <= kv_len) {
+        uint4 bits;
+        const int64_t offset = batch * stride_b + head * stride_h + first_query * stride_q + first_key;
+        __builtin_memcpy(&bits, static_cast<const uint32_t*>(mask) + offset, sizeof(bits));
+        const uint32_t raw[4] = {bits.x, bits.y, bits.z, bits.w};
+        float values[4];
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            values[e] = (raw[e] & 0x7f800000u) == 0x7f800000u
+                            ? __uint_as_float(0xff800000u) : __uint_as_float(raw[e]) * kLog2e;
+        }
+        *reinterpret_cast<float4*>(packed + out_tile + first) =
+            float4{values[0], values[1], values[2], values[3]};
+        return;
+    }
+#pragma unroll
+    for (int e = 0; e < 4; ++e) {
+        const int index = threadIdx.x * 4 + e;
+        const int query = blockIdx.y * 16 + (index / 8) % 16;
+        const int key = blockIdx.x * 64 + (index / 256) * 16 + ((index / 128) % 2) * 8 + index % 8;
+        float bias = 0.0f;
+        const bool keep = query < qo_len && key < kv_len &&
+                          mask_keep(mask, batch * stride_b + head * stride_h +
+                                    query * stride_q + key * stride_k, dtype_code, bias);
+        packed[out_tile + index] = keep ? bias * kLog2e : __uint_as_float(0xff800000u);
+    }
+}
+
+// Native 16-bit inputs retain their exact finite bits. Biases stay in natural
+// units, avoiding overflow or an extra rounding from pre-multiplying by log2(e).
+template <typename PackedT>
+__global__ void prepare_dense_mask_16_kernel(
+    const void* mask, PackedT* packed, int heads, int qo_len, int kv_len,
+    int64_t stride_b, int64_t stride_h, int64_t stride_q, int64_t stride_k, int dtype_code) {
+    const int head = blockIdx.z % heads;
+    const int batch = blockIdx.z / heads;
+    const int64_t out_tile =
+        ((static_cast<int64_t>(blockIdx.z) * gridDim.y + blockIdx.y) * gridDim.x + blockIdx.x) * 1024;
+    const int first = threadIdx.x * 4;
+    const int first_query = blockIdx.y * 16 + (first / 8) % 16;
+    const int first_key = blockIdx.x * 64 + (first / 256) * 16 + ((first / 128) % 2) * 8 + first % 8;
+    constexpr bool bf16_output = std::is_same_v<PackedT, __bf16>;
+    if (dtype_code == (bf16_output ? 2 : 1)) {
+        constexpr uint16_t exponent = bf16_output ? 0x7f80u : 0x7c00u;
+        uint16_t values[4];
+        const int64_t offset = batch * stride_b + head * stride_h + first_query * stride_q + first_key * stride_k;
+        if (stride_k == 1 && first_query < qo_len && first_key + 4 <= kv_len) {
+            __builtin_memcpy(values, static_cast<const uint16_t*>(mask) + offset, sizeof(values));
+        } else {
+#pragma unroll
+            for (int e = 0; e < 4; ++e) {
+                values[e] = first_query < qo_len && first_key + e < kv_len
+                    ? static_cast<const uint16_t*>(mask)[offset + e * stride_k]
+                    : exponent | 0x8000u;
+            }
+        }
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            if ((values[e] & exponent) == exponent) values[e] = exponent | 0x8000u;
+        }
+        uint2 bits;
+        __builtin_memcpy(&bits, values, sizeof(bits));
+        *reinterpret_cast<uint2*>(packed + out_tile + first) = bits;
+        return;
+    }
+    if (dtype_code == 0 && stride_k == 1 && first_query < qo_len && first_key + 4 <= kv_len) {
+        uint4 bits;
+        const int64_t offset = batch * stride_b + head * stride_h + first_query * stride_q + first_key;
+        __builtin_memcpy(&bits, static_cast<const uint32_t*>(mask) + offset, sizeof(bits));
+        const uint32_t raw[4] = {bits.x, bits.y, bits.z, bits.w};
+        PackedT values[4];
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            values[e] = (raw[e] & 0x7f800000u) == 0x7f800000u
+                            ? __uint_as_float(0xff800000u) : __uint_as_float(raw[e]);
+        }
+        uint2 out_bits;
+        __builtin_memcpy(&out_bits, values, sizeof(out_bits));
+        *reinterpret_cast<uint2*>(packed + out_tile + first) = out_bits;
+        return;
+    }
+#pragma unroll
+    for (int e = 0; e < 4; ++e) {
+        const int index = threadIdx.x * 4 + e;
+        const int query = blockIdx.y * 16 + (index / 8) % 16;
+        const int key = blockIdx.x * 64 + (index / 256) * 16 + ((index / 128) % 2) * 8 + index % 8;
+        float bias = 0.0f;
+        const bool keep = query < qo_len && key < kv_len &&
+                          mask_keep(mask, batch * stride_b + head * stride_h +
+                                    query * stride_q + key * stride_k, dtype_code, bias);
+        packed[out_tile + index] = keep ? bias : __uint_as_float(0xff800000u);
+    }
+}
+
+// One word per gfx12 accumulator lane holds its 32 Boolean keys across a
+// 16-query, 64-key tile. Packing once also removes repeated byte-mask reads.
+template <int TilesPerBlock>
+__global__ void prepare_dense_bool_bits_kernel(
+    const void* mask, uint32_t* packed, int heads, int qo_len, int kv_len,
+    int64_t stride_b, int64_t stride_h, int64_t stride_q, int64_t stride_k) {
+    __shared__ uint32_t row_words[32 * TilesPerBlock];
+    const int tid = threadIdx.x;
+    const int head = blockIdx.z % heads;
+    const int batch = blockIdx.z / heads;
+    const int tiles = (kv_len + 63) / 64;
+#pragma unroll
+    for (int base = 0; base < 1024 * TilesPerBlock; base += 256) {
+        const int index = base + tid;
+        const int query = blockIdx.y * 16 + index / (64 * TilesPerBlock);
+        const int key = blockIdx.x * (64 * TilesPerBlock) + index % (64 * TilesPerBlock);
+        const int64_t offset = batch * stride_b + head * stride_h + query * stride_q + key * stride_k;
+        const bool keep = query < qo_len && key < kv_len && static_cast<const uint8_t*>(mask)[offset] != 0;
+        const uint32_t votes = static_cast<uint32_t>(__ballot(keep));
+        if ((tid & 31) == 0) row_words[index / 32] = votes;
+    }
+    __syncthreads();
+    for (int out_index = tid; out_index < 32 * TilesPerBlock; out_index += 256) {
+        const int sub = out_index / 32;
+        const int row = out_index % 16;
+        const uint32_t first = row_words[row * (2 * TilesPerBlock) + sub * 2];
+        const uint32_t second = row_words[row * (2 * TilesPerBlock) + sub * 2 + 1];
+        const uint32_t bits = __builtin_amdgcn_perm(second, first, (out_index % 32) < 16 ? 0x06040200u : 0x07050301u);
+        const int key_tile = blockIdx.x * TilesPerBlock + sub;
+        if (key_tile < tiles) {
+            const int64_t tile = (static_cast<int64_t>(blockIdx.z) * gridDim.y + blockIdx.y) * tiles + key_tile;
+            packed[tile * 32 + out_index % 32] = bits;
+        }
+    }
+}
+
+__forceinline__ __device__ float bool_mask_bias(uint32_t keep_bits, int bit) {
+    int32_t dropped = static_cast<int32_t>((~keep_bits) << (31 - bit)) >> 31;
+    // Keep the sign extraction as an integer operation. Folding it to a
+    // compare/select adds an instruction and extends scalar predicate lifetimes.
+    asm volatile("" : "+v"(dropped));
+    return __uint_as_float(static_cast<uint32_t>(dropped) & 0xff800000u);
+}
+
+template <int HD, int CTA_K, MaskMode kMask, typename OutT, bool Paged = false>
+__global__ __launch_bounds__((Shape<HD, kMask, Paged>::kThreads)) void int8_attn_kernel(    const int8_t* __restrict__ q, const int8_t* __restrict__ k, const int8_t* __restrict__ v,
     OutT* __restrict__ o, const float* __restrict__ q_scale, const float* __restrict__ k_scale,
     const float* __restrict__ v_scale, const void* __restrict__ mask, int64_t mask_stride_b,
     int64_t mask_stride_h, int64_t mask_stride_q, int64_t mask_stride_k, int mask_dtype_code,
@@ -897,13 +1174,387 @@ void launch_one(const int8_t* q, const int8_t* k, const int8_t* v, OutT* o, cons
                 int64_t v_stride_b, int64_t v_stride_h, int64_t v_stride_d, int64_t o_stride_b,
                 int64_t o_stride_h, int64_t o_stride_n, float sm_scale, hipStream_t stream) {
 
-    const dim3 grid(div_ceil_host(qo_len, Shape<HD, kMask>::kBlockQ), num_qo_heads, batch);
-    int8_attn_kernel<HD, CTA_K, kMask, OutT><<<grid, Shape<HD, kMask>::kThreads, 0, stream>>>(
+    const bool is_wave64 = device_wave_size() == 64;
+    const int block_q = is_wave64 ? kCtaQ : Shape<HD, kMask>::kBlockQ;
+    const int threads = is_wave64 ? Shape<HD>::kWaves * 64 : Shape<HD, kMask>::kThreads;
+    const dim3 grid(div_ceil_host(qo_len, block_q), num_qo_heads, batch);
+    int8_attn_kernel<HD, CTA_K, kMask, OutT><<<grid, threads, 0, stream>>>(        q, k, v, o, q_scale, k_scale, v_scale, mask, mask_stride_b, mask_stride_h, mask_stride_q,
+        mask_stride_k, mask_dtype_code, qo_len, kv_len, qo_len_padded, k_groups_per_head,
+        num_kv_groups, q_stride_b, q_stride_h, k_stride_b, k_stride_h, v_stride_b, v_stride_h,
+        v_stride_d, o_stride_b, o_stride_h, o_stride_n, sm_scale);
+}
+
+#else  // COMFY_MMA_GFX9
+
+// ---------------------------------------------------------------------------
+// Hygon DCU (gfx906..gfx938) int8 attention: wave64, v_mmac_i32_16x16x32.
+//
+// The RDNA body evaluates the scores TRANSPOSED, S^T = K @ Q^T, because its
+// accumulator gives a lane one column and eight rows, which turns the online
+// softmax into a per-lane reduction folded by one shuffle. The Hygon
+// accumulator gives a lane one ROW and four columns four apart,
+// C[l%16][4*i + l/16], so the transposed form would scatter one query across
+// sixteen lanes. This body evaluates S = Q @ K^T instead: a lane owns query
+// l%16 and the keys {l/16, 4+l/16, 8+l/16, 12+l/16}, and the four lanes that
+// share l%16 are one query's group -- they cover its sixteen keys and fold with
+// two shuffles.
+//
+// Tiling: 128 queries per block, 16 per wave (a wave is 64 lanes), 32 keys per
+// iteration. 32 is the i8 MMA's K, so one iteration's probabilities are exactly
+// one P fragment. K is staged key-major and V channel-major, which is the order
+// each already has in global memory, and that makes both MMA B operands eight
+// contiguous bytes.
+// ---------------------------------------------------------------------------
+
+constexpr int kCtaQ9 = 128;
+constexpr int kWarpQ9 = 16;
+constexpr int kWaves9 = kCtaQ9 / kWarpQ9;
+constexpr int kThreads9 = kWaves9 * 64;
+constexpr int kCtaK9 = 32;
+constexpr int kLdsPad9 = 8;
+// Two 16-key score tiles per iteration; the score accumulator covers one at a
+// time.
+constexpr int kScoreTiles9 = kCtaK9 / 16;
+// P is [query][key] with 32 keys a row. The four-byte pad puts the sixteen rows
+// of a wave on sixteen distinct bank pairs.
+constexpr int kStrideP9 = kCtaK9 + 4;
+
+// Fold one query's group: the four lanes with the same l%16, i.e. l/16 = 0..3.
+// XOR with 16 and 32 stays inside that group because both preserve the low four
+// bits, which carry the query index.
+__forceinline__ __device__ float query_group_max9(float v) {
+    v = fmaxf(v, __shfl_xor(v, 16, 64));
+    v = fmaxf(v, __shfl_xor(v, 32, 64));
+    return v;
+}
+__forceinline__ __device__ float query_group_sum9(float v) {
+    v += __shfl_xor(v, 16, 64);
+    v += __shfl_xor(v, 32, 64);
+    return v;
+}
+__forceinline__ __device__ int query_group_any9(int v) {
+    v |= __shfl_xor(v, 16, 64);
+    v |= __shfl_xor(v, 32, 64);
+    return v;
+}
+
+// The score MMA's B operand is K^T, but K is staged key-major, so the fragment
+// this lane owns -- K^T[channel 8*(l/16) + p][key] -- runs along the channel
+// axis and reads exactly like an A fragment whose row is the key. `key` is the
+// logical key of the fragment column, which is 16*t + l%16 for score tile t.
+__forceinline__ __device__ long load_frag_kt9(const void* lds, int key, int kbyte, int stride,
+                                              int lane) {
+    return load_frag_b64_a(lds, key, kbyte, stride, lane);
+}
+
+// Output element i of this lane is channel 4*i + l/16, one row per lane.
+template <typename OutT>
+__forceinline__ __device__ void store_o_tile9(OutT* __restrict__ row, int d_base,
+                                              const float* vals, int lane) {
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        row[d_base + 4 * i + (lane / 16)] = static_cast<OutT>(vals[i]);
+    }
+}
+
+// Same name and template parameter list as the RDNA body above: the two are
+// mutually exclusive per compilation pass, and the host pass never sees
+// COMFY_MMA_GFX9, so it registers the RDNA spelling. A different device-side
+// name would leave the launch pointing at a symbol that is not in the image.
+// CTA_K is ignored here -- see launch_one below.
+template <int HD, int CTA_K, MaskMode kMask, typename OutT, bool Paged = false>
+__global__ __launch_bounds__(kThreads9) void int8_attn_kernel(
+    const int8_t* __restrict__ q, const int8_t* __restrict__ k, const int8_t* __restrict__ v,
+    OutT* __restrict__ o, const float* __restrict__ q_scale, const float* __restrict__ k_scale,
+    const float* __restrict__ v_scale, const void* __restrict__ mask, int64_t mask_stride_b,
+    int64_t mask_stride_h, int64_t mask_stride_q, int64_t mask_stride_k, int mask_dtype_code,
+    int qo_len, int kv_len, int qo_len_padded, int k_groups_per_head, int num_kv_groups,
+    int64_t q_stride_b, int64_t q_stride_h, int64_t k_stride_b, int64_t k_stride_h,
+    int64_t v_stride_b, int64_t v_stride_h, int64_t v_stride_d, int64_t o_stride_b,
+    int64_t o_stride_h, int64_t o_stride_n, float sm_scale,
+    const int64_t* length = nullptr, float* lse = nullptr, int pages = 0) {
+
+    constexpr int kDimTiles = HD / 32;           // 32 channels per score MMA
+    constexpr int kOutTiles = HD / 16;           // 16 channels per output MMA
+    constexpr int kUnits = HD / 8;
+    constexpr int kUnitsV = kCtaK9 / 8;
+    constexpr int kStrideK = HD + kLdsPad9;      // [key][d]
+    constexpr int kStrideV = kCtaK9 + kLdsPad9;  // [d][key]
+    constexpr bool kCustomMask = kMask == MaskMode::kCustom;
+
+    // K key-major, V channel-major -- each the order it already has in global.
+    // P is per wave: 16 queries by 32 keys, staged so the second MMA reads a
+    // lane's eight consecutive keys in one load.
+    __shared__ __attribute__((aligned(16))) int8_t smem_k[kCtaK9 * kStrideK];
+    __shared__ __attribute__((aligned(16))) int8_t smem_v[HD * kStrideV];
+    __shared__ __attribute__((aligned(16))) uint8_t smem_p[kWaves9 * kWarpQ9 * kStrideP9];
+
+    const int tid = threadIdx.x;
+    const int lane = tid & 63;
+    const int wave = tid >> 6;
+    const int q_lane = lane % 16;   // this lane's query within the wave
+    const int g = lane / 16;        // which quarter of the keys it owns
+
+    const int block_q = blockIdx.x * kCtaQ9;
+    const int head = blockIdx.y;
+    const int batch = blockIdx.z;
+    const int num_qo_heads = gridDim.y;
+    const int kv_head = head / num_kv_groups;
+
+    const int8_t* q_head = q + static_cast<int64_t>(batch) * q_stride_b +
+                           static_cast<int64_t>(head) * q_stride_h;
+    const int8_t* k_head = k + static_cast<int64_t>(batch) * k_stride_b +
+                           static_cast<int64_t>(kv_head) * k_stride_h;
+    const int8_t* v_head = v + static_cast<int64_t>(batch) * v_stride_b +
+                           static_cast<int64_t>(kv_head) * v_stride_h;
+
+    // Base 2 throughout: the probabilities come out of exp2, not exp.
+    sm_scale *= kLog2e;
+
+    // This lane's query and its Q row. A query past the end reads a clamped row;
+    // its output is never stored and its scale is finite, so nothing downstream
+    // sees it.
+    const int q_idx = block_q + wave * kWarpQ9 + q_lane;
+    const int8_t* q_row = q_head + static_cast<int64_t>(imin(q_idx, qo_len - 1)) * HD;
+    const float q_lane_scale =
+        q_scale[(static_cast<int64_t>(batch) * num_qo_heads + head) * qo_len_padded +
+                imin(q_idx, qo_len_padded - 1)];
+
+    float o_val[kOutTiles][4];
+#pragma unroll
+    for (int dt = 0; dt < kOutTiles; ++dt) {
+#pragma unroll
+        for (int e = 0; e < 4; ++e) o_val[dt][e] = 0.0f;
+    }
+
+    // Finite sentinels, not -inf: a fully masked row divides by one instead of
+    // zero. Matches the RDNA body and the CUDA initial state.
+    float m_run = kMaskedScore;
+    float d_run = 1.0f;
+    bool row_valid = !kCustomMask;
+
+    const int num_iters = (kv_len + kCtaK9 - 1) / kCtaK9;
+
+    // Taking the maximum off the INT32 accumulator assumes the dequantization
+    // scale is positive. A negative softmax scale is legal and finite, so it
+    // gives up the fast path rather than report the wrong maximum.
+    int interior_iters = 0;
+    if constexpr (!kCustomMask) {
+        if (sm_scale >= 0.0f) interior_iters = kv_len / kCtaK9;
+    }
+
+    uint8_t* p_wave = smem_p + wave * (kWarpQ9 * kStrideP9);
+
+    // `boundary` is a compile-time tag, so the interior instance carries no mask
+    // test and no per-key bounds check at all.
+    auto run_iter = [&](auto boundary_tag, int iter) {
+        constexpr bool kBoundary = decltype(boundary_tag)::value;
+        const int kb0 = iter * kCtaK9;
+
+        __syncthreads();
+        // K tile, key-major [key][d]. A key past the end is zeroed and its score
+        // is masked below.
+        for (int idx = tid; idx < kCtaK9 * kUnits; idx += kThreads9) {
+            const int key = idx / kUnits;
+            const int unit = idx % kUnits;
+            const int gkey = kb0 + key;
+            uint2 val = {0u, 0u};
+            if (!kBoundary || gkey < kv_len) {
+                val = *reinterpret_cast<const uint2*>(k_head +
+                                                      static_cast<int64_t>(gkey) * HD + unit * 8);
+            }
+            *reinterpret_cast<uint2*>(smem_k + key * kStrideK + unit * 8) = val;
+        }
+        // V tile, channel-major [d][key] -- already so in global. The high bit of
+        // every byte is flipped: the second MMA is unsigned on BOTH operands and
+        // V is signed, so biasing it by 128 lets the u8 instruction read it, and
+        // the rowsum correction below takes the bias back out exactly.
+        for (int idx = tid; idx < HD * kUnitsV; idx += kThreads9) {
+            const int d = idx / kUnitsV;
+            const int unit = idx % kUnitsV;
+            const int gkey = kb0 + unit * 8;
+            uint2 val = {0x80808080u, 0x80808080u};
+            if (!kBoundary || gkey < kv_len) {
+                val = *reinterpret_cast<const uint2*>(v_head +
+                                                      static_cast<int64_t>(d) * v_stride_d + gkey);
+                val.x ^= 0x80808080u;
+                val.y ^= 0x80808080u;
+            }
+            *reinterpret_cast<uint2*>(smem_v + d * kStrideV + unit * 8) = val;
+        }
+        __syncthreads();
+
+        float key_scale[kScoreTiles9];
+#pragma unroll
+        for (int t = 0; t < kScoreTiles9; ++t) {
+            key_scale[t] =
+                k_scale[(static_cast<int64_t>(batch) * (num_qo_heads / num_kv_groups) + kv_head) *
+                            k_groups_per_head +
+                        iter * kScoreTiles9 + t];
+        }
+
+        // Hoisted: only the key term varies per element, and eight live 64-bit
+        // addresses in the inner loop cost registers this kernel does not have.
+        int64_t mask_row = 0;
+        if constexpr (kCustomMask) {
+            mask_row = static_cast<int64_t>(batch) * mask_stride_b +
+                       static_cast<int64_t>(head) * mask_stride_h +
+                       static_cast<int64_t>(imin(q_idx, qo_len - 1)) * mask_stride_q;
+        }
+
+        // --- score: two 16-key tiles, S = Q @ K^T ---
+        // Tile t's accumulator element e of this lane is its query's key
+        // 16*t + 4*e + g.
+        typename MmaInt8::Acc s_acc[kScoreTiles9];
+        float sc[kScoreTiles9][4];
+        float m_lane = kMaskedScore;
+#pragma unroll
+        for (int t = 0; t < kScoreTiles9; ++t) {
+            s_acc[t] = MmaInt8::zero();
+#pragma unroll
+            for (int dt = 0; dt < kDimTiles; ++dt) {
+                s_acc[t] = MmaInt8::mma(
+                    MmaInt8::load_aligned(q_row, 0, dt * 32, 0, lane),
+                    load_frag_kt9(smem_k, t * 16 + q_lane, dt * 32, kStrideK, lane), s_acc[t]);
+            }
+            const float tile_scale_k = sm_scale * q_lane_scale * key_scale[t];
+#pragma unroll
+            for (int e = 0; e < 4; ++e) {
+                const int gkey = kb0 + 16 * t + 4 * e + g;
+                float score = static_cast<float>(s_acc[t][e]) * tile_scale_k;
+                bool keep = !kBoundary || gkey < kv_len;
+                if constexpr (kCustomMask) {
+                    if (kBoundary) {
+                        keep = keep && q_idx < qo_len;
+                        if (keep) {
+                            float bias;
+                            keep = mask_keep(
+                                mask, mask_row + static_cast<int64_t>(gkey) * mask_stride_k,
+                                mask_dtype_code, bias);
+                            score += bias * kLog2e;
+                        }
+                        row_valid = row_valid || keep;
+                    }
+                }
+                sc[t][e] = keep ? score : kMaskedScore;
+                m_lane = fmaxf(m_lane, sc[t][e]);
+            }
+        }
+        // The four lanes of the group hold different keys of the same query, so
+        // the iteration maximum has to be folded across them before anything
+        // exponentiates.
+        const float tile_m = query_group_max9(m_lane) - kProbU8Offset;
+
+        // --- online softmax ---
+        // The tile maximum's gap to the running one rides on the accumulator side
+        // as p_scale, which underflows to zero for a fully masked tile.
+        const float m_prev = m_run;
+        const float smaller = exp2f(-fabsf(m_prev - tile_m));
+        const float o_scale = m_prev < tile_m ? smaller : 1.0f;
+        const float p_scale = tile_m < m_prev ? smaller : 1.0f;
+        m_run = fmaxf(m_prev, tile_m);
+        d_run *= o_scale;
+#pragma unroll
+        for (int dt = 0; dt < kOutTiles; ++dt) {
+#pragma unroll
+            for (int e = 0; e < 4; ++e) o_val[dt][e] *= o_scale;
+        }
+
+        // --- probabilities: exp2, then stage P for the second MMA ---
+        // The shift by kProbU8Offset fills the unsigned INT8 range, and it cancels
+        // between the numerator and the denominator, so both carry it.
+        float tile_sum = 0.0f;
+        float p_rowsum = 0.0f;
+        const float neg_m = -tile_m;
+#pragma unroll
+        for (int t = 0; t < kScoreTiles9; ++t) {
+#pragma unroll
+            for (int e = 0; e < 4; ++e) {
+                const float p = exp2f(sc[t][e] + neg_m);
+                tile_sum += p;
+                const uint32_t q8 = prob_to_u8(p);
+                p_rowsum += static_cast<float>(q8);
+                p_wave[q_lane * kStrideP9 + 16 * t + 4 * e + g] = static_cast<uint8_t>(q8);
+            }
+        }
+        d_run += query_group_sum9(tile_sum) * p_scale;
+        // The bias the V staging added, in the accumulator's own units: 128 times
+        // this query's quantized probabilities summed over all 32 keys.
+        const float v_bias = 128.0f * query_group_sum9(p_rowsum);
+
+        // Every lane of the group wrote P at an offset another lane reads, so the
+        // wave has to be ordered before the second MMA.
+        __syncthreads();
+
+        // --- output: O += P @ V, one MMA per 16-channel tile (K = 32) ---
+#pragma unroll
+        for (int dt = 0; dt < kOutTiles; ++dt) {
+            typename MmaInt8::Acc partial = MmaInt8::mma_ub(
+                load_frag_b64_a(p_wave, q_lane, 0, kStrideP9, lane),
+                load_frag_b64_a(smem_v, dt * 16 + q_lane, 0, kStrideV, lane),
+                MmaInt8::zero());
+#pragma unroll
+            for (int e = 0; e < 4; ++e) {
+                o_val[dt][e] =
+                    fmaf(static_cast<float>(partial[e]) - v_bias, p_scale, o_val[dt][e]);
+            }
+        }
+    };
+
+    int iter = 0;
+    for (; iter < interior_iters; ++iter) run_iter(std::false_type{}, iter);
+    for (; iter < num_iters; ++iter) run_iter(std::true_type{}, iter);
+
+    // d_run was already folded across the query group on every iteration -- the
+    // four lanes hold different keys of the same query -- so it needs no final
+    // pass. row_valid was not: each lane only saw its own keys.
+    if constexpr (kCustomMask) {
+        row_valid = query_group_any9(row_valid ? 1 : 0) != 0;
+    }
+
+    const float* v_scale_head =
+        v_scale + (static_cast<int64_t>(batch) * (num_qo_heads / num_kv_groups) + kv_head) * HD;
+
+    if (q_idx >= qo_len) return;
+    const float inv_d = row_valid ? 1.0f / d_run : 0.0f;
+    OutT* row = o + static_cast<int64_t>(batch) * o_stride_b +
+                static_cast<int64_t>(head) * o_stride_h +
+                static_cast<int64_t>(q_idx) * o_stride_n;
+#pragma unroll
+    for (int dt = 0; dt < kOutTiles; ++dt) {
+        float vals[4];
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            const int d = dt * 16 + 4 * e + g;
+            vals[e] = o_val[dt][e] * v_scale_head[d] * inv_d;
+        }
+        store_o_tile9<OutT>(row, dt * 16, vals, lane);
+    }
+}
+
+// CTA_K is the caller's requested key tile. The RDNA body honors it; this one
+// cannot, because its key tile is the i8 MMA's K of 32 and one iteration has to
+// be exactly one P fragment. It is accepted so the shared launcher macro has one
+// spelling, and ignored: the kernel above is what fixes the tile.
+template <int HD, int CTA_K, MaskMode kMask, typename OutT>
+void launch_one(const int8_t* q, const int8_t* k, const int8_t* v, OutT* o, const float* q_scale,
+                const float* k_scale, const float* v_scale, const void* mask,
+                int64_t mask_stride_b, int64_t mask_stride_h, int64_t mask_stride_q,
+                int64_t mask_stride_k, int mask_dtype_code, int batch, int qo_len, int kv_len,
+                int qo_len_padded, int num_qo_heads, int k_groups_per_head, int num_kv_groups,
+                int64_t q_stride_b, int64_t q_stride_h, int64_t k_stride_b, int64_t k_stride_h,
+                int64_t v_stride_b, int64_t v_stride_h, int64_t v_stride_d, int64_t o_stride_b,
+                int64_t o_stride_h, int64_t o_stride_n, float sm_scale, hipStream_t stream) {
+
+    const dim3 grid(div_ceil_host(qo_len, kCtaQ9), num_qo_heads, batch);
+    int8_attn_kernel<HD, CTA_K, kMask, OutT><<<grid, kThreads9, 0, stream>>>(
         q, k, v, o, q_scale, k_scale, v_scale, mask, mask_stride_b, mask_stride_h, mask_stride_q,
         mask_stride_k, mask_dtype_code, qo_len, kv_len, qo_len_padded, k_groups_per_head,
         num_kv_groups, q_stride_b, q_stride_h, k_stride_b, k_stride_h, v_stride_b, v_stride_h,
         v_stride_d, o_stride_b, o_stride_h, o_stride_n, sm_scale);
 }
+
+#endif  // COMFY_MMA_GFX9
 
 }  // namespace
 }  // namespace comfy::hip_backend::sage

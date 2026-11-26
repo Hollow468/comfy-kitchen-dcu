@@ -22,6 +22,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <stdexcept>
 
 #include "../launchers.h"
 #include "../mma.h"
@@ -29,8 +30,10 @@
 namespace comfy::hip_backend {
 namespace {
 
+#if !defined(COMFY_MMA_GFX9)
 // wave_sum below is a fixed wave32 DPP sequence.
 static_assert(kWave == 32, "the reduction and the lane layout assume wave32");
+#endif
 
 // One wave per (batch, head, split) leaves too few waves to cover a cache miss,
 // and the split count is the caller's and capped. The waves of a block share a
@@ -73,6 +76,10 @@ __forceinline__ __device__ FloatVec<Width> load_bf16(const __bf16* p) {
 // __shfl_xor to ds_bpermute plus an LDS wait, five times per key per group,
 // which dominates once the group tile is wide. Bit-identical to that butterfly:
 // each step equalizes a wider span, so the next mirror acts as an xor swap.
+//
+// The DPP sequence below is a fixed wave32 one and gfx9 has no equivalent, so
+// there the portable butterfly is used instead -- slower, but the same sum.
+#if !defined(COMFY_MMA_GFX9)
 template <int Ctrl>
 __forceinline__ __device__ float dpp_add(float v) {
     const int bits = __builtin_bit_cast(int, v);
@@ -89,6 +96,9 @@ __forceinline__ __device__ float wave_sum(float v) {
                    float, __builtin_amdgcn_permlanex16(bits, bits, 0x76543210, 0xfedcba98, false,
                                                        false));
 }
+#else
+__forceinline__ __device__ float wave_sum(float v) { return wave_reduce_sum(v); }
+#endif
 
 // Splits partition [0, length). A split past the end still runs the epilogue:
 // the combine pass reads every slot and would otherwise read uninitialized
@@ -342,9 +352,12 @@ template <int HeadDim, int GroupsPerPass, bool Causal>
 void launch_typed(const DecodeArgs& a) {
     const dim3 grid(a.query_length / GroupsPerPass, a.num_splits, a.batch * a.heads);
     const int rows = a.batch * a.heads * a.query_length;
+    // kWavesPerBlock waves, and kWave reads wave32 in this host pass even for a
+    // gfx9 build, so the block size comes from the device. See device_wave_size.
+    const int threads = kWavesPerBlock * device_wave_size();
     const bool split = a.num_splits > 1;
     if (split) {
-        flash_decode_kernel<HeadDim, GroupsPerPass, true, Causal><<<grid, kBlockThreads, 0, a.stream>>>(
+        flash_decode_kernel<HeadDim, GroupsPerPass, true, Causal><<<grid, threads, 0, a.stream>>>(
             static_cast<const __bf16*>(a.q), static_cast<const __bf16*>(a.k),
             static_cast<const __bf16*>(a.v), a.kv_lengths, static_cast<__bf16*>(a.out),
             a.softmax_lse, a.out_accum, a.lse_accum, rows, a.query_length, a.steps, a.heads,
@@ -356,7 +369,7 @@ void launch_typed(const DecodeArgs& a) {
             rows, a.query_length, a.steps, a.heads, a.o_batch_stride, a.o_group_stride,
             a.o_step_stride, a.o_head_stride);
     } else {
-        flash_decode_kernel<HeadDim, GroupsPerPass, false, Causal><<<grid, kBlockThreads, 0, a.stream>>>(
+        flash_decode_kernel<HeadDim, GroupsPerPass, false, Causal><<<grid, threads, 0, a.stream>>>(
             static_cast<const __bf16*>(a.q), static_cast<const __bf16*>(a.k),
             static_cast<const __bf16*>(a.v), a.kv_lengths, static_cast<__bf16*>(a.out),
             a.softmax_lse, a.out_accum, a.lse_accum, rows, a.query_length, a.steps, a.heads,
@@ -364,32 +377,7 @@ void launch_typed(const DecodeArgs& a) {
             a.q_step_stride, a.q_head_stride, a.k_batch_stride, a.k_row_stride, a.k_head_stride,
             a.o_batch_stride, a.o_group_stride, a.o_step_stride, a.o_head_stride);
     }
-}
-
-template <int HeadDim, bool Causal>
-void launch_groups(const DecodeArgs& a) {
-    if constexpr (HeadDim == 64) {
-        // Short caches need more independent blocks to occupy the GPU.
-        if (a.kv_capacity <= 128) {
-            launch_typed<HeadDim, 1, Causal>(a);
-            return;
-        }
-    }
-    switch (groups_per_pass(a.query_length)) {
-        case 8:
-            // Cap the 256-dimensional tile at four groups to stay within the LDS budget.
-            launch_typed<HeadDim, HeadDim == 256 ? 4 : 8, Causal>(a);
-            break;
-        case 4:
-            launch_typed<HeadDim, 4, Causal>(a);
-            break;
-        case 2:
-            launch_typed<HeadDim, 2, Causal>(a);
-            break;
-        default:
-            launch_typed<HeadDim, 1, Causal>(a);
-            break;
-    }
+}    }
 }
 
 }  // namespace

@@ -27,7 +27,7 @@ struct PackedInt8B {
 // Small-M path. A row-major column uses a whole wave. With tiled B, each
 // half-wave reduces a column and the other half reads the neighbouring column.
 template <bool Tiled, typename OutT, typename Epi>
-__global__ __launch_bounds__(256) void gemv_int8_kernel(
+__global__ __launch_bounds__(kWave * 8) void gemv_int8_kernel(
     const uint8_t* __restrict__ A, const uint8_t* __restrict__ B, OutT* __restrict__ C,
     int M, int N, int K, int ldc, Epi epi) {
 
@@ -71,7 +71,9 @@ static void launch_int8(const int8_t* A, const int8_t* B, OutT* C, int M, int N,
     const uint8_t* Bu = reinterpret_cast<const uint8_t*>(B);
 
     if (M <= 8) {
-        dim3 block(kWave, 8);
+        // One wave reduces one output column, so the x dimension has to be the
+        // device's wave size, not the host pass's wave32 kWave.
+        dim3 block(device_wave_size(), 8);
         dim3 grid((N + 7) / 8, M);
         gemv_int8_kernel<false><<<grid, block, 0, stream>>>(Au, Bu, C, M, N, K, ldc, epi);
         return;
