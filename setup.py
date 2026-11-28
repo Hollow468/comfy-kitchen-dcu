@@ -485,10 +485,14 @@ def get_rocm_path() -> tuple[str | None, pathlib.Path | None]:
     if rocm_home is None and pathlib.Path("/opt/rocm").exists():
         rocm_home = "/opt/rocm"
 
+    if rocm_home is None and pathlib.Path("/opt/dtk").exists():
+        rocm_home = "/opt/dtk"
+
     compiler = None
     if rocm_home:
         root = pathlib.Path(rocm_home)
         for candidate in (
+            root / "llvm" / "bin" / "clang++",
             root / "lib" / "llvm" / "bin" / "clang++",
             root / "lib" / "llvm" / "bin" / "clang++.exe",
             root / "bin" / "amdclang++",
