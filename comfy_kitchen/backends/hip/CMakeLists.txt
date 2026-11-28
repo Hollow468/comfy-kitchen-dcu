@@ -300,6 +300,10 @@ target_include_directories(_C PRIVATE
 
 target_link_libraries(_C PRIVATE hip::host)
 
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_link_options(_C PRIVATE -fuse-ld=lld)
+endif()
+
 if(CMAKE_CONFIGURATION_TYPES)
     set_target_properties(_C PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY_DEBUG "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
