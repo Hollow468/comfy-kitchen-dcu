@@ -1,234 +1,122 @@
 # Comfy Kitchen
 
-Fast kernel library for Diffusion inference with multiple compute backends.
+Fast kernel library for Diffusion inference with multiple compute backends (CUDA, AMD HIP, Hygon DCU, Triton, Ascend NPU, CPU).
 
 ## Backend Capabilities Matrix
 
-| Function                    | eager | cuda | triton | hip | ascend |
-|-----------------------------|-------|------|--------|-----|-----|
-| `quantize_per_tensor_fp8`   | ✓     | ✓    | ✓      | ✓   |     |
-| `dequantize_per_tensor_fp8` | ✓     | ✓    | ✓      | ✓   |     |
-| `stochastic_rounding_fp8`   | ✓     | ✓    |        | ✓   |     |
-| `quantize_nvfp4`            | ✓     | ✓    | ✓      |     |     |
-| `dequantize_nvfp4`          | ✓     | ✓    | ✓      |     |     |
-| `scaled_mm_nvfp4`           | ✓     | ✓    |        |     |     |
-| `quantize_mxfp8`            | ✓     | ✓    | ✓      |     |     |
-| `dequantize_mxfp8`          | ✓     |      |        |     |     |
-| `scaled_mm_mxfp8`           | ✓     |      |        |     |     |
-| `adaln`                     | ✓     | ✓    | ✓      | ✓   |     |
-| `rms_adaln`                 | ✓     | ✓    | ✓      | ✓   |     |
-| `na3d`                      | ✓     | ✓    | ✓      | ✓   |     |
-| `na2d`                      | ✓     | ✓    | ✓      | ✓   |     |
-| `sol_attn`                  | ✓     | ✓    |        | ✓   |     |
-| `int8_attention`            |       | ✓    |        | ✓   |     |
-| `apply_rope`                | ✓     | ✓    | ✓      | ✓   | ✓*  |
-| `apply_rope1`               | ✓     | ✓    | ✓      | ✓   | ✓*  |
-| `apply_rope_split_half`     | ✓     | ✓    | ✓      | ✓   | ✓*  |
-| `apply_rope_split_half1`    | ✓     | ✓    | ✓      | ✓   | ✓*  |
-| `rms_rope`                  | ✓     | ✓    | ✓      | ✓   | ✓*  |
-| `rms_rope1`                 | ✓     | ✓    | ✓      | ✓   | ✓*  |
-| `rms_rope_split_half`       | ✓     | ✓    | ✓      | ✓   | ✓*  |
-| `rms_rope_split_half1`      | ✓     | ✓    | ✓      | ✓   | ✓*  |
-| `quantize_int8_rowwise`     | ✓     | ✓    | ✓      | ✓   | ✓   |
-| `quantize_int8_tensorwise`  | ✓     | ✓    |        | ✓   | ✓   |
-| `quantize_and_rotate_rowwise` | ✓   | ✓    | ✓      | ✓   | ✓*  |
-| `quantize_int8_convrot_weight` | ✓  | ✓    |        | ✓   |     |
-| `dequantize_int8_simple`    | ✓     | ✓    |        | ✓   | ✓   |
-| `dequantize_int8_simple_dtype` | ✓  | ✓    |        | ✓   | ✓   |
-| `dequantize_int8_convrot_weight_dtype` | ✓ | ✓ |    | ✓   |     |
-| `int8_linear`               | ✓     | ✓    | ✓      | ✓   | ✓*  |
-| `gemv_awq_w4a16`            | ✓     | ✓    |        | ✓   |     |
-| `quantize_svdquant_w4a4`    | ✓     | ✓    |        | ✓   |     |
-| `scaled_mm_svdquant_w4a4`   | ✓     | ✓    |        | ✓   |     |
-| `convrot_w4a4_linear`       | ✓     | ✓    |        | ✓   | ✓*  |
-| `quantize_convrot_w4a4_weight` | ✓  | ✓    |        | ✓   |     |
-| `dequantize_convrot_w4a4_weight` | ✓ | ✓   |        | ✓   |     |
-| `delaunay3d`                |       | ✓    |        | ✓   |     |
-| `mesh_bvh`                  |       | ✓    |        | ✓   |     |
-| `closest_point_on_mesh`     |       | ✓    |        | ✓   |     |
-| `closest_hit_on_mesh`       |       | ✓    |        | ✓   |     |
-| `connected_components`      |       | ✓    |        | ✓   |     |
-| `edge_collapse_checks`      |       | ✓    |        | ✓   |     |
-| `min_cut`                   |       | ✓    |        | ✓   |     |
+| Function | eager | cuda | triton | hip | ascend |
+|---|---|---|---|---|---|
+| `quantize_per_tensor_fp8` | Yes | Yes | Yes | Yes | |
+| `dequantize_per_tensor_fp8` | Yes | Yes | Yes | Yes | |
+| `stochastic_rounding_fp8` | Yes | Yes | | Yes | |
+| `quantize_nvfp4` | Yes | Yes | Yes | | |
+| `dequantize_nvfp4` | Yes | Yes | Yes | | |
+| `scaled_mm_nvfp4` | Yes | Yes | | | |
+| `quantize_mxfp8` | Yes | Yes | Yes | | |
+| `dequantize_mxfp8` | Yes | | | | |
+| `scaled_mm_mxfp8` | Yes | | | | |
+| `adaln` | Yes | Yes | Yes | Yes | |
+| `rms_adaln` | Yes | Yes | Yes | Yes | |
+| `na3d` | Yes | Yes | Yes | Yes | |
+| `na2d` | Yes | Yes | Yes | Yes | |
+| `sol_attn` | Yes | Yes | | Yes | |
+| `int8_attention` | | Yes | | Yes | |
+| `apply_rope` | Yes | Yes | Yes | Yes | Yes* |
+| `apply_rope1` | Yes | Yes | Yes | Yes | Yes* |
+| `apply_rope_split_half` | Yes | Yes | Yes | Yes | Yes* |
+| `apply_rope_split_half1` | Yes | Yes | Yes | Yes | Yes* |
+| `rms_rope` | Yes | Yes | Yes | Yes | Yes* |
+| `rms_rope1` | Yes | Yes | Yes | Yes | Yes* |
+| `rms_rope_split_half` | Yes | Yes | Yes | Yes | Yes* |
+| `rms_rope_split_half1` | Yes | Yes | Yes | Yes | Yes* |
+| `quantize_int8_rowwise` | Yes | Yes | Yes | Yes | Yes |
+| `quantize_int8_tensorwise` | Yes | Yes | | Yes | Yes |
+| `quantize_and_rotate_rowwise` | Yes | Yes | Yes | Yes | Yes* |
+| `quantize_int8_convrot_weight` | Yes | Yes | | Yes | |
+| `dequantize_int8_simple` | Yes | Yes | | Yes | Yes |
+| `dequantize_int8_simple_dtype` | Yes | Yes | | Yes | Yes |
+| `dequantize_int8_convrot_weight_dtype` | Yes | Yes | | Yes | |
+| `int8_linear` | Yes | Yes | Yes | Yes | Yes* |
+| `gemv_awq_w4a16` | Yes | Yes | | Yes | |
+| `quantize_svdquant_w4a4` | Yes | Yes | | Yes | |
+| `scaled_mm_svdquant_w4a4` | Yes | Yes | | Yes | |
+| `convrot_w4a4_linear` | Yes | Yes | | Yes | Yes* |
+| `quantize_convrot_w4a4_weight` | Yes | Yes | | Yes | |
+| `dequantize_convrot_w4a4_weight` | Yes | Yes | | Yes | |
+| `delaunay3d` | | Yes | | Yes | |
+| `mesh_bvh` | | Yes | | Yes | |
+| `closest_point_on_mesh` | | Yes | | Yes | |
+| `closest_hit_on_mesh` | | Yes | | Yes | |
+| `connected_components` | | Yes | | Yes | |
+| `edge_collapse_checks` | | Yes | | Yes | |
+| `min_cut` | | Yes | | Yes | |
 
-Each of the eight rope entries also has an in-place form (`apply_rope_`,
-`rms_rope_split_half1_`, ...) with the same backend coverage as the row above.
+Each of the eight rope entries also has an in-place form (`apply_rope_`, `rms_rope_split_half1_`, ...) with the same backend coverage as the row above.
 
-\* Ascend RoPE support requires a `torch_npu.npu_rotary_mul` schema with
-`rotary_mode`; RMS-RoPE additionally requires `torch_npu.npu_rms_norm`.
-Ascend support for `quantize_and_rotate_rowwise` requires
-`torch_npu.npu_rotate_quant`; `int8_linear` requires
-`torch_npu.npu_dynamic_quant` and `torch_npu.npu_quant_matmul`, while
-`convrot_w4a4_linear` requires only `torch_npu.npu_quant_matmul`.
-These capabilities are registered only when the
-corresponding operator is available.
+* Ascend RoPE support requires a `torch_npu.npu_rotary_mul` schema with `rotary_mode`; RMS-RoPE additionally requires `torch_npu.npu_rms_norm`. Ascend support for `quantize_and_rotate_rowwise` requires `torch_npu.npu_rotate_quant`; `int8_linear` requires `torch_npu.npu_dynamic_quant` and `torch_npu.npu_quant_matmul`, while `convrot_w4a4_linear` requires only `torch_npu.npu_quant_matmul`. These capabilities are registered only when the corresponding operator is available.
 
-## Huawei Ascend backend
+---
 
-Ascend `convrot_w4a4_linear` requires `npu_quant_matmul`, not RotateQuant.
-It preserves the caller's FP32/FP16/BF16 precision during rotation and signed
-INT4 quantization. Activation codes stay in INT8 storage without an intermediate
-pack/unpack; packed weights are unpacked to INT8 for NPU INT32 accumulation.
-The result is then cast and scaled in eager's order. This is not a zero-copy
-packed A4W4 kernel: unpacking has a memory/runtime cost. It avoids silently
-rounding FP32 inputs to BF16 or narrowing FP32/BF16 results through FP16.
-It retains eager's intermediate arithmetic, including FP16 range limitations;
-it does not promise higher precision than the reference. Unsupported calls
-continue to use the existing eager fallback.
+## Supported Backends
 
-The optional `ascend` backend uses torch-npu operators on Huawei Ascend NPU
-hardware. It is registered only when torch-npu and an Ascend device are
-available, so comfy-kitchen keeps importing normally on CPU, CUDA, HIP, and XPU
-installations. The PyTorch device type remains `npu`, as defined by torch-npu.
+### 1. Hygon DCU (HIP Backend)
 
-The backend supports:
+This repository includes custom hardware support for Hygon DCU accelerator cards belonging to the gfx9 family (`gfx906` / `gfx928` / `gfx938`).
 
-- `quantize_int8_rowwise` through `torch_npu.npu_dynamic_quant`
-- `quantize_int8_tensorwise` through Ascend reduction operators and
-  `torch_npu.npu_quantize`
-- `dequantize_int8_simple` and `dequantize_int8_simple_dtype` on device
-- `quantize_and_rotate_rowwise` through `torch_npu.npu_rotate_quant`, when
-  available
-- `int8_linear` through `torch_npu.npu_dynamic_quant` and
-  `torch_npu.npu_quant_matmul`, when available; ConvRot
-  uses `torch_npu.npu_rotate_quant` when supported and otherwise keeps the
-  separate rotation and dynamic-quantization path
-- interleaved and split-half RoPE through `torch_npu.npu_rotary_mul`
-- RMS-RoPE through `torch_npu.npu_rms_norm` followed by
-  `torch_npu.npu_rotary_mul`
+* **Hardware Core**: Hygon DCUs expose proprietary matrix cores through the `v_mmac_*` instruction family (wavefront size 64), differing from AMD RDNA's `v_wmma_*` (wavefront size 32).
+* **Architecture Targets**:
+  * `gfx906`: Hygon Z100 series (requires `+mmop2-insts` for i8/b16 MMAC)
+  * `gfx928`: Hygon K100 series (`mmop2` enabled by default)
+  * `gfx938`: Next-generation Hygon DCU
+* **Ported Kernels**:
+  * Fast RoPE and RMS-RoPE variants
+  * Fused AdaLN and RMS-AdaLN
+  * INT8 GEMM and dynamic quantization
+  * ConvRot W4A4 and SVDQuant W4A4 linear
+  * SageAttention INT8 and Flash Attention decode
+  * Neighborhood Attention (NA3D)
 
-Unsupported dtypes and stochastic rounding continue through another capable
-backend instead of copying tensors to the CPU.
+### 2. NVIDIA CUDA Backend
 
-The RoPE implementations support four-dimensional BNSD and BSND tensors,
-including packed-QKV views whose final dimension is contiguous. Unsupported
-broadcast patterns and layouts continue through another capable backend.
+Custom CUDA C kernels targeting NVIDIA GPUs:
+* FP8 per-tensor and stochastic rounding
+* NVFP4 block quantization and GEMM (Blackwell SM >= 10.0)
+* MXFP8 block quantization (Blackwell SM >= 10.0)
+* SVDQuant W4A4 and ConvRot W4A4
+* AdaLN, RoPE, Neighborhood Attention, and Delaunay 3D mesh operations
 
-RoPE capability detection is independent of quantization: it requires a
-`npu_rotary_mul` schema with `rotary_mode`; RMS-RoPE additionally requires
-`npu_rms_norm`. The quantization capability checks for `npu_quantize` with
-`div_mode`. Missing optional operators do not disable unrelated capabilities.
-INT8 linear accepts the current input RMSNorm and residual arguments through
-the shared device-side helpers; those operations are not fused into its GEMM.
+### 3. AMD ROCm Backend
 
-## HIP backend (AMD RDNA2 / RDNA3 / RDNA3.5 / RDNA4)
+HIP backend targeting AMD GPUs:
+* AMD RDNA3/3.5 (`gfx11xx`) and RDNA4 (`gfx12xx`) WMMA matrix cores
+* AMD RDNA2 (`gfx103x`) non-WMMA elementwise kernels
 
-The `hip` backend implements the quantized paths with its own kernels: WMMA
-matrix-core GEMMs on RDNA3/RDNA3.5/RDNA4, and non-WMMA kernels (quantizers,
-INT8 dequantizers, RoPE and the fused RMSNorm+RoPE, AdaLN and RMS-AdaLN, the AWQ
-GEMV) that also run on RDNA2. It does not link or call hipBLAS/hipBLASLt; every
-matmul is compiled from the sources in `comfy_kitchen/backends/hip/`.
+### 4. Triton Backend
 
-Both rope kernels address their inputs through the tensor's own strides, so a q/k
-pair permuted or sliced out of a packed qkv is read where it lies rather than
-copied contiguous first. The in-place entries (`apply_rope_`, `rms_rope_` and
-their split-half and single-tensor siblings) rotate a strided view in place for
-the same reason: each thread owns one element pair and loads both before storing
-either.
+Triton JIT-compiled kernels for portable GPU execution.
 
-`int8_linear(input_act=...)` folds the activation into the fused ConvRot
-quantizer's load, so an MLP's `linear(act(proj(x)))` never writes act's output to
-HBM just to read it straight back.
+### 5. Huawei Ascend Backend
 
-What a GPU gets depends on whether it has matrix cores:
+Native `torch_npu` operators for Ascend NPU hardware.
 
-| Generation | gfx targets                 | Matrix cores | What runs                               |
-|------------|-----------------------------|--------------|-----------------------------------------|
-| RDNA4      | `gfx1200`, `gfx1201`        | WMMA + fp8   | All HIP-supported kernels, fp8 native   |
-| RDNA3.5    | `gfx1150`-`gfx1153`         | WMMA, no fp8 | All HIP-supported kernels; fp8 widened  |
-| RDNA3      | `gfx1100`-`gfx1103`         | WMMA, no fp8 | All HIP-supported kernels; fp8 widened  |
-| RDNA2      | `gfx1030`-`gfx1036`         | none         | Non-WMMA kernels incl. AWQ GEMV; WMMA GEMMs decline |
+### 6. Eager Backend
 
-fp8, int8 and int4 share one byte-addressed tile kernel (`gemm_wmma.h`). RDNA3
-and RDNA4 spread a WMMA operand across the wave differently and RDNA3 has no fp8
-WMMA (it widens to bf16, which is exact), so each has its own set of `Mma`
-policies in `mma.h`; the tile kernel itself is shared.
+Pure PyTorch reference implementation for CPU and unsupported configurations.
 
-RDNA2 has no matrix cores. It runs the kernels that do not need them (RoPE,
-AdaLN and RMS-AdaLN, the quantizers, stochastic rounding, the AWQ GEMV) and does
-not advertise the GEMMs, which fall through to triton/eager. In a process with a
-mix of GPUs the capability set is the intersection, since kernels launch on the
-tensor's own device.
-
-A request outside a kernel's domain (swizzled operands, scaling other than
-tensor-wise, a K that is not a multiple of 16) falls back to torch or eager.
-NVFP4 and MXFP8 stay on eager everywhere: RDNA has neither fp4 WMMA nor
-microscaling hardware. Set `COMFY_KITCHEN_DISABLE_HIP=1` to remove the backend
-from dispatch.
-
-### Building
-
-On a ROCm-only host, the backend is selected automatically when CUDA's `nvcc`
-is absent. Both a system ROCm install and the pip `rocm-sdk` layout (which a
-ROCm PyTorch build already pulls in) are detected, so on Linux and Windows alike
-the usual build is:
-
-```bash
-pip install .
-```
-
-No environment variables, `CC`/`CXX` override or Visual Studio developer shell
-are needed: the ROCm clang builds C, C++ and HIP alike and locates the MSVC
-toolchain itself. CMake >= 3.26 and Ninja are required (Windows only ships a
-Visual Studio generator, which has no HIP language support). On Windows the
-Microsoft C++ build tools and Windows SDK must be installed, since clang links
-against them and CMake compiles a resource file with the SDK's `rc.exe`, which
-the build locates itself rather than expecting on `PATH`. Use the Visual Studio
-2022 v143 toolset; newer MSVC toolsets are not yet reliable with ROCm.
-
-When CUDA and ROCm toolchains are both installed, the source build defaults to
-CUDA only. This avoids compiling an unused multi-architecture HIP binary on an
-NVIDIA workstation. Request a combined build explicitly:
-
-```bash
-COMFY_KITCHEN_BUILD_HIP=1 pip install .
-```
-
-Architectures default to the validated GPUs the build machine can see, or to
-every target in the backend's architecture manifest when it can see none (a CI
-box), which is what the wheels carry. Detection reads the visible devices
-through PyTorch, so under PEP 517 build isolation (a plain `pip install .`) it
-sees nothing and falls back to the full target list; set `COMFY_HIP_ARCHS`, or
-pass `--no-build-isolation`, to build for the local GPU instead. Building for
-one target is much faster:
-
-```bash
-COMFY_HIP_ARCHS=gfx1201 pip install .
-```
-
-```powershell
-$env:COMFY_HIP_ARCHS = "gfx1201"; pip install .
-```
-
-`PYTORCH_ROCM_ARCH` and `GPU_ARCHS` are honoured too. When the build machine sees
-AMD GPUs but none is RDNA2/3/3.5/4 (CDNA has MFMA, not WMMA), the extension is
-skipped rather than built (seeing no GPU at all falls back to the full target list
-above instead);
-`COMFY_KITCHEN_BUILD_HIP=1` requests HIP explicitly (and makes an unsupported
-visible AMD GPU a hard error), while `COMFY_KITCHEN_BUILD_NO_HIP=1` suppresses
-the backend entirely.
-
-Architecture overrides are exact and fail closed. A compiler-recognized target
-that is not in the manifest is rejected until its device and WMMA policies have
-been reviewed and added.
-
-Both extensions are built against the Python limited API on 3.12+, so a wheel
-carrying CUDA and HIP side by side keeps its `abi3` tag. At runtime only the
-extension matching PyTorch's CUDA or ROCm runtime is loaded.
-
+---
 
 ## Quantized Tensors
 
 The library provides `QuantizedTensor`, a `torch.Tensor` subclass that transparently intercepts PyTorch operations and dispatches them to optimized quantized kernels when available.
 
-| Layout                 | Format       | HW Requirement  | Description                             |
-|------------------------|--------------|-----------------|----------------------------------------|
-| `TensorCoreFP8Layout`  | FP8 E4M3     | SM ≥ 8.9 (Ada)  | Per-tensor scaling, 1:1 element mapping |
-| `TensorCoreNVFP4Layout`| NVFP4 E2M1   | SM ≥ 10.0 (Blackwell) | Block quantization with 16-element blocks |
-| `TensorCoreMXFP8Layout`| MXFP8 E4M3   | SM ≥ 10.0 (Blackwell) | Block quantization with 32-element blocks, E8M0 scales |
+| Layout | Format | HW Requirement | Description |
+|---|---|---|---|
+| `TensorCoreFP8Layout` | FP8 E4M3 | SM >= 8.9 (Ada) | Per-tensor scaling, 1:1 element mapping |
+| `TensorCoreNVFP4Layout` | NVFP4 E2M1 | SM >= 10.0 (Blackwell) | Block quantization with 16-element blocks |
+| `TensorCoreMXFP8Layout` | MXFP8 E4M3 | SM >= 10.0 (Blackwell) | Block quantization with 32-element blocks, E8M0 scales |
 
 ```python
-from comfy_kitchen.tensor import QuantizedTensor, TensorCoreFP8Layout, TensorCoreNVFP4Layout
+from comfy_kitchen.tensor import QuantizedTensor, TensorCoreFP8Layout
 
 # Quantize a tensor
 x = torch.randn(128, 256, device="cuda", dtype=torch.bfloat16)
@@ -241,75 +129,144 @@ output = torch.nn.functional.linear(qt, weight_qt)
 dq = qt.dequantize()
 ```
 
+---
 
-## Installation
+## Building and Installation
 
-### From PyPI
+### Build Requirements
+
+* **Python**: >= 3.10 (Python 3.11 recommended for DCU)
+* **PyTorch**: >= 2.5.0 (Torch with ROCm/DTK for DCU, or CUDA for NVIDIA)
+* **CMake**: >= 3.26
+* **Ninja**: >= 1.10
+* **nanobind**: >= 2.0.0
+* **Hygon DTK** (for DCU builds): DTK >= 24.04 (located at `/opt/dtk`)
+* **CUDA Toolkit** (for CUDA builds): CUDA >= 12.8 (located at `CUDA_HOME`)
+
+---
+
+### Method 1: Building for Hygon DCU (HIP Backend)
+
+#### Environment Preparation
+
+Before compiling, activate the Hygon DTK environment and verify that the HSA header link is present:
 
 ```bash
-# Install default (Linux/Windows/MacOS)
-pip install comfy-kitchen
+# Activate Hygon DTK and CUDA-compatible environment
+source /opt/dtk/env.sh
+source /opt/dtk/cuda/env.sh
 
-# Install with CUBLAS for NVFP4 (+Blackwell)
-pip install comfy-kitchen[cublas]
+# Ensure HSA header path is accessible
+if [ ! -d "/opt/hyhal/include" ] && [ -d "/opt/dtk/.hyhal/include" ]; then
+    ln -s /opt/dtk/.hyhal/include /opt/hyhal/include
+fi
 ```
 
-### Package Variants
+#### Build Option A: Build and Package as Wheel (Recommended)
 
-- **CUDA wheels**: Linux x86_64 and Windows x64
-- **Pure Python wheel**: Any platform, eager and triton backends only
+1. **Build for the current machine's DCU card**:
+   ```bash
+   python setup.py bdist_wheel --hip --no-cuda
+   ```
 
-Wheels are built for Python 3.10, 3.11, and 3.12+ (using Stable ABI for 3.12+).
+2. **Build a universal multi-DCU Fat Binary (compatible with Z100, K100, and next-gen)**:
+   ```bash
+   export COMFY_HIP_ARCHS="gfx906;gfx928;gfx938"
+   python setup.py bdist_wheel --hip --no-cuda
+   ```
 
-### From Source
+3. **Install the generated wheel**:
+   ```bash
+   pip install --force-reinstall --no-deps dist/comfy_kitchen-*.whl
+   ```
+
+#### Build Option B: Build via CMake Directly
+
+```bash
+cmake -S comfy_kitchen/backends/hip -B build/hip -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_HIP_COMPILER=/opt/dtk/llvm/bin/clang++ \
+  -DPython_EXECUTABLE=$(which python) \
+  -DCOMFY_HIP_ARCHS="gfx906;gfx928;gfx938"
+
+cmake --build build/hip
+
+# Copy the compiled shared library to the package
+SITE_PKGS=$(python -c "import site; print(site.getsitepackages()[0])")
+cp build/hip/_C.*.so "$SITE_PKGS/comfy_kitchen/backends/hip/"
+```
+
+---
+
+### Method 2: Building for NVIDIA CUDA
 
 ```bash
 # Standard installation with CUDA support
 pip install .
 
-# Development installation
-pip install -e ".[dev]"
-
-# For faster rebuilds during development (skip build isolation)
-pip install -e . --no-build-isolation -v
+# Or build wheel with custom CUDA architectures
+python setup.py build_ext --cuda-archs="80;89;90a" bdist_wheel
 ```
 
-#### Build Options
+---
 
-These options require using `setup.py` directly (not `pip install`):
-
-| Option | Command | Description | Default                                                                     |
-|--------|---------|-------------|-----------------------------------------------------------------------------|
-| `--no-cuda` | `python setup.py bdist_wheel --no-cuda` | Disable CUDA; without `--hip`, build a CPU-only wheel | Enabled (build with CUDA)                                                   |
-| `--hip` | `python setup.py bdist_wheel --hip` | Add HIP explicitly (including to a CUDA build) | Auto only when CUDA is unavailable                                          |
-| `--no-hip` | `python setup.py bdist_wheel --no-hip` | Disable HIP | Disabled                                                                    |
-| `--hip-archs=...` | `python setup.py build_ext --hip-archs="gfx1200;gfx1201"` | HIP architectures to build for | Visible supported AMD GPUs, otherwise all supported targets                 |
-| `--cuda-archs=...` | `python setup.py build_ext --cuda-archs="80;89"` | CUDA architectures to build for | `75-virtual;80;89;90a;100f;120f` (Linux), `75-virtual;80;89;120f` (Windows) |
-| `--debug-build` | `python setup.py build_ext --debug-build` | Build in debug mode with symbols | Disabled (Release)                                                          |
-| `--lineinfo` | `python setup.py build_ext --lineinfo` | Enable NVCC line info for profiling | Disabled                                                                    |
+### Method 3: Building CPU-Only (Pure Python)
 
 ```bash
-# Build CPU-only wheel (pure Python, no CUDA required)
-python setup.py bdist_wheel --no-cuda
-
-# Build with custom CUDA architectures
-python setup.py build_ext --cuda-archs="80;89" bdist_wheel
-
-# Debug build with line info for profiling
-python setup.py build_ext --debug-build --lineinfo bdist_wheel
+# Build pure Python wheel without native GPU extensions
+python setup.py bdist_wheel --no-cuda --no-hip
 ```
 
+---
 
+### Summary of Setup Options
 
-### Requirements
+| Option | Command | Description | Default |
+|---|---|---|---|
+| `--no-cuda` | `python setup.py bdist_wheel --no-cuda` | Disable CUDA backend | Enabled |
+| `--hip` | `python setup.py bdist_wheel --hip` | Enable HIP backend explicitly | Auto-detect |
+| `--no-hip` | `python setup.py bdist_wheel --no-hip` | Disable HIP backend | Disabled |
+| `--hip-archs=...` | `python setup.py build_ext --hip-archs="gfx906;gfx928;gfx938"` | Specify target HIP architectures | Detected visible GPU |
+| `--cuda-archs=...` | `python setup.py build_ext --cuda-archs="80;89"` | Specify target CUDA compute capabilities | Standard presets |
+| `--debug-build` | `python setup.py build_ext --debug-build` | Compile with debug symbols | Release |
 
-- **Python**: ≥3.10
-- **PyTorch**: ≥2.7.0
-- **CUDA Runtime** (for CUDA wheels): ≥13.0
-  - Pre-built wheels require NVIDIA Driver r580+
-  - Building from source requires CUDA Toolkit ≥12.8 and `CUDA_HOME` environment variable
-- **nanobind**: ≥2.0.0 (for building from source)
-- **CMake**: ≥3.26 (for building from source; the abi3 modules need FindPython's `Development.SABIModule`)
+---
+
+## Verification
+
+### Verifying Hygon DCU Acceleration
+
+Run the following Python test to verify that the HIP extension is loaded and DCU matrix core acceleration is active:
+
+```python
+import torch
+import comfy_kitchen as ck
+import comfy_kitchen.backends.hip as hip
+
+print("HIP Extension Available:", hip._EXT_AVAILABLE)
+print("DCU v_mmac Matrix Core Active:", hip.has_wmma())
+
+# Test RoPE execution on DCU
+device = "cuda"
+b, h, n, d = 1, 8, 16, 64
+xq = torch.randn(b, h, n, d, dtype=torch.float16, device=device)
+xk = torch.randn(b, h, n, d, dtype=torch.float16, device=device)
+freqs = torch.randn(b, 1, n, d // 2, 2, 2, dtype=torch.float32, device=device)
+
+with ck.use_backend("hip"):
+    out_q, out_k = ck.apply_rope(xq, xk, freqs)
+
+with ck.use_backend("eager"):
+    ref_q, ref_k = ck.apply_rope(xq, xk, freqs)
+
+diff_q = (out_q - ref_q).abs().max().item()
+diff_k = (out_k - ref_k).abs().max().item()
+print(f"Diff vs CPU reference: q={diff_q:.6f}, k={diff_k:.6f}")
+assert diff_q < 1e-2 and diff_k < 1e-2
+print("All hardware tests passed on Hygon DCU!")
+```
+
+---
 
 ## Quick Start
 
@@ -322,71 +279,33 @@ x = torch.randn(100, 100, device="cuda")
 scale = torch.tensor([1.0], device="cuda")
 result = ck.quantize_per_tensor_fp8(x, scale)
 
-# Check which backends are available
+# List available backends
 print(ck.list_backends())
 
-# Force a specific backend
+# Force eager fallback
 result = ck.quantize_per_tensor_fp8(x, scale, backend="eager")
 
-# Temporarily use a different backend
+# Temporarily switch backend context
 with ck.use_backend("triton"):
     result = ck.quantize_per_tensor_fp8(x, scale)
 ```
 
-## Backend System
-
-The library supports multiple backends:
-- **eager**: Pure PyTorch implementation
-- **cuda**: Custom CUDA C kernels (CUDA only)
-- **hip**: Custom HIP kernels (WMMA GEMMs on RDNA3/3.5/4; non-WMMA kernels also on RDNA2)
-- **triton**: Triton JIT-compiled kernels
-
-### Automatic Backend Selection
-
-When you call a function, the registry selects the best backend by checking **constraints** in priority order (`hip` → `cuda` → `triton` → `eager`):
-
-```python
-# Backend is selected automatically based on input constraints
-result = ck.quantize_per_tensor_fp8(x, scale)
-
-# On CPU tensors → falls back to eager (only backend supporting CPU)
-# On CUDA tensors → uses cuda or triton (higher priority)
-```
-
-### Constraint System
-
-Each backend declares constraints for its functions:
-
-| Constraint | Description |
-|------------|-------------|
-| **Device** | Which device types are supported |
-| **Dtype** | Allowed input/output dtypes per parameter |
-| **Shape** | Shape requirements (e.g., 2D tensors, dimensions divisible by 16) |
-| **Compute Capability** | Minimum GPU architecture (e.g., SM 8.0 for FP8, SM 10.0 for NVFP4) |
-
-The registry validates inputs against these constraints **before** calling the backend—no try/except fallback patterns. If no backend can handle the inputs, a `NoCapableBackendError` is raised with details.
-
-```python
-# Debug logging to see backend selection
-import logging
-logging.getLogger("comfy_kitchen.dispatch").setLevel(logging.DEBUG)
-```
-
+---
 
 ## Testing
 
-Run the test suite with pytest:
+Run unit tests with pytest:
 
 ```bash
 # Run all tests
 pytest
 
-# Run specific test file
-pytest tests/test_backends.py
-
-# Run with verbose output
-pytest -v
-
-# Run specific test
-pytest tests/test_backends.py::TestBackendSystem::test_list_backends
+# Run HIP dispatch tests
+pytest tests/test_hip_dispatch.py -v
 ```
+
+---
+
+## License
+
+Apache-2.0. See LICENSE and NOTICE for copyright and attribution details.
