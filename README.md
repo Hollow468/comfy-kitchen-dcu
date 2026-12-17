@@ -4,52 +4,52 @@ Fast kernel library for Diffusion inference with multiple compute backends (CUDA
 
 ## Backend Capabilities Matrix
 
-| Function | eager | cuda | triton | hip | ascend |
-|---|---|---|---|---|---|
-| `quantize_per_tensor_fp8` | Yes | Yes | Yes | Yes | |
-| `dequantize_per_tensor_fp8` | Yes | Yes | Yes | Yes | |
-| `stochastic_rounding_fp8` | Yes | Yes | | Yes | |
-| `quantize_nvfp4` | Yes | Yes | Yes | | |
-| `dequantize_nvfp4` | Yes | Yes | Yes | | |
-| `scaled_mm_nvfp4` | Yes | Yes | | | |
-| `quantize_mxfp8` | Yes | Yes | Yes | | |
-| `dequantize_mxfp8` | Yes | | | | |
-| `scaled_mm_mxfp8` | Yes | | | | |
-| `adaln` | Yes | Yes | Yes | Yes | |
-| `rms_adaln` | Yes | Yes | Yes | Yes | |
-| `na3d` | Yes | Yes | Yes | Yes | |
-| `na2d` | Yes | Yes | Yes | Yes | |
-| `sol_attn` | Yes | Yes | | Yes | |
-| `int8_attention` | | Yes | | Yes | |
-| `apply_rope` | Yes | Yes | Yes | Yes | Yes* |
-| `apply_rope1` | Yes | Yes | Yes | Yes | Yes* |
-| `apply_rope_split_half` | Yes | Yes | Yes | Yes | Yes* |
-| `apply_rope_split_half1` | Yes | Yes | Yes | Yes | Yes* |
-| `rms_rope` | Yes | Yes | Yes | Yes | Yes* |
-| `rms_rope1` | Yes | Yes | Yes | Yes | Yes* |
-| `rms_rope_split_half` | Yes | Yes | Yes | Yes | Yes* |
-| `rms_rope_split_half1` | Yes | Yes | Yes | Yes | Yes* |
-| `quantize_int8_rowwise` | Yes | Yes | Yes | Yes | Yes |
-| `quantize_int8_tensorwise` | Yes | Yes | | Yes | Yes |
-| `quantize_and_rotate_rowwise` | Yes | Yes | Yes | Yes | Yes* |
-| `quantize_int8_convrot_weight` | Yes | Yes | | Yes | |
-| `dequantize_int8_simple` | Yes | Yes | | Yes | Yes |
-| `dequantize_int8_simple_dtype` | Yes | Yes | | Yes | Yes |
-| `dequantize_int8_convrot_weight_dtype` | Yes | Yes | | Yes | |
-| `int8_linear` | Yes | Yes | Yes | Yes | Yes* |
-| `gemv_awq_w4a16` | Yes | Yes | | Yes | |
-| `quantize_svdquant_w4a4` | Yes | Yes | | Yes | |
-| `scaled_mm_svdquant_w4a4` | Yes | Yes | | Yes | |
-| `convrot_w4a4_linear` | Yes | Yes | | Yes | Yes* |
-| `quantize_convrot_w4a4_weight` | Yes | Yes | | Yes | |
-| `dequantize_convrot_w4a4_weight` | Yes | Yes | | Yes | |
-| `delaunay3d` | | Yes | | Yes | |
-| `mesh_bvh` | | Yes | | Yes | |
-| `closest_point_on_mesh` | | Yes | | Yes | |
-| `closest_hit_on_mesh` | | Yes | | Yes | |
-| `connected_components` | | Yes | | Yes | |
-| `edge_collapse_checks` | | Yes | | Yes | |
-| `min_cut` | | Yes | | Yes | |
+| Function                    | eager | cuda | triton | hip | ascend |
+|-----------------------------|-------|------|--------|-----|-----|
+| `quantize_per_tensor_fp8`   | ✓     | ✓    | ✓      | ✓   |     |
+| `dequantize_per_tensor_fp8` | ✓     | ✓    | ✓      | ✓   |     |
+| `stochastic_rounding_fp8`   | ✓     | ✓    |        | ✓   |     |
+| `quantize_nvfp4`            | ✓     | ✓    | ✓      |     |     |
+| `dequantize_nvfp4`          | ✓     | ✓    | ✓      | ✓   |     |
+| `scaled_mm_nvfp4`           | ✓     | ✓    |        |     |     |
+| `quantize_mxfp8`            | ✓     | ✓    | ✓      |     |     |
+| `dequantize_mxfp8`          | ✓     |      |        | ✓   |     |
+| `scaled_mm_mxfp8`           | ✓     |      |        |     |     |
+| `adaln`                     | ✓     | ✓    | ✓      | ✓   |     |
+| `rms_adaln`                 | ✓     | ✓    | ✓      | ✓   |     |
+| `na3d`                      | ✓     | ✓    | ✓      | ✓   |     |
+| `na2d`                      | ✓     | ✓    | ✓      | ✓   |     |
+| `sol_attn`                  | ✓     | ✓    |        | ✓   |     |
+| `int8_attention`            |       | ✓    |        | ✓   |     |
+| `apply_rope`                | ✓     | ✓    | ✓      | ✓   | ✓*  |
+| `apply_rope1`               | ✓     | ✓    | ✓      | ✓   | ✓*  |
+| `apply_rope_split_half`     | ✓     | ✓    | ✓      | ✓   | ✓*  |
+| `apply_rope_split_half1`    | ✓     | ✓    | ✓      | ✓   | ✓*  |
+| `rms_rope`                  | ✓     | ✓    | ✓      | ✓   | ✓*  |
+| `rms_rope1`                 | ✓     | ✓    | ✓      | ✓   | ✓*  |
+| `rms_rope_split_half`       | ✓     | ✓    | ✓      | ✓   | ✓*  |
+| `rms_rope_split_half1`      | ✓     | ✓    | ✓      | ✓   | ✓*  |
+| `quantize_int8_rowwise`     | ✓     | ✓    | ✓      | ✓   | ✓   |
+| `quantize_int8_tensorwise`  | ✓     | ✓    |        | ✓   | ✓   |
+| `quantize_and_rotate_rowwise` | ✓   | ✓    | ✓      | ✓   | ✓*  |
+| `quantize_int8_convrot_weight` | ✓  | ✓    |        | ✓   |     |
+| `dequantize_int8_simple`    | ✓     | ✓    |        | ✓   | ✓   |
+| `dequantize_int8_simple_dtype` | ✓  | ✓    |        | ✓   | ✓   |
+| `dequantize_int8_convrot_weight_dtype` | ✓ | ✓ |    | ✓   |     |
+| `int8_linear`               | ✓     | ✓    | ✓      | ✓   | ✓*  |
+| `gemv_awq_w4a16`            | ✓     | ✓    |        | ✓   |     |
+| `quantize_svdquant_w4a4`    | ✓     | ✓    |        | ✓   |     |
+| `scaled_mm_svdquant_w4a4`   | ✓     | ✓    |        | ✓   |     |
+| `convrot_w4a4_linear`       | ✓     | ✓    |        | ✓   | ✓*  |
+| `quantize_convrot_w4a4_weight` | ✓  | ✓    |        | ✓   |     |
+| `dequantize_convrot_w4a4_weight` | ✓ | ✓   |        | ✓   |     |
+| `delaunay3d`                |       | ✓    |        | ✓   |     |
+| `mesh_bvh`                  |       | ✓    |        | ✓   |     |
+| `closest_point_on_mesh`     |       | ✓    |        | ✓   |     |
+| `closest_hit_on_mesh`       |       | ✓    |        | ✓   |     |
+| `connected_components`      |       | ✓    |        | ✓   |     |
+| `edge_collapse_checks`      |       | ✓    |        | ✓   |     |
+| `min_cut`                   |       | ✓    |        | ✓   |     |
 
 Each of the eight rope entries also has an in-place form (`apply_rope_`, `rms_rope_split_half1_`, ...) with the same backend coverage as the row above.
 
